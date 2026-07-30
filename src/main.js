@@ -1,14 +1,16 @@
 import { createClient, abi } from "genlayer-js";
 import { studionet } from "genlayer-js/chains";
-import { toHex, toRlp } from "viem";
+import { toHex, toRlp, fromHex } from "viem";
 
-const { encode, makeCalldataObject } = abi.calldata;
+const { encode, decode, makeCalldataObject } = abi.calldata;
 const CONTRACT = "0x88F40F4787EE5543B8911783489c9BAC62d2Fe98";
 const CHAIN_ID_HEX = "0xf22f";
 const RPC_URL = "https://studio.genlayer.com/api";
 let client = null;
 let account = null;
 const logs = [];
+
+// ── Utilities ──
 
 function serialize(data) { return toRlp(data.map(d => toHex(d))); }
 
@@ -56,40 +58,54 @@ async function retryCall(fn, maxRetries = 4, delayMs = 6000) {
   }
 }
 
-// Direct gen_call with proper GenLayer encoding (msgpack + RLP)
+// ── GenLayer RPC ──
+
+// Extract result from gen_call response (same logic as genlayer-js)
+function extractGenCallResult(result) {
+  if (typeof result === "string") return "0x" + result;
+  if (result && typeof result === "object" && "data" in result) {
+    if (result.status && result.status.code !== 0) throw new Error("gen_call failed: " + result.status.message);
+    return "0x" + result.data;
+  }
+  throw new Error("Unexpected gen_call response: " + JSON.stringify(result));
+}
+
+// Decode msgpack result to JS object (same as genlayer-js readContract)
+function decodeGenResult(hexResult) {
+  const prefixed = extractGenCallResult(hexResult);
+  const bytes = fromHex(prefixed, "bytes");
+  return decode(bytes);
+}
+
+// Direct gen_call for reads — proper msgpack encoding
 async function genRead(functionName, args = []) {
   const senderAddress = account || "0x0000000000000000000000000000000000000000";
   const encodedData = [encode(makeCalldataObject(functionName, args)), false];
   const serializedData = serialize(encodedData);
-  log(`READ ${functionName}(${safeStringify(args)})`);
   const response = await fetch(RPC_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method: "gen_call", params: [{ type: "read", to: CONTRACT, from: senderAddress, data: serializedData, transaction_hash_variant: "latest-nonfinal" }] })
+    body: JSON.stringify({
+      jsonrpc: "2.0", id: Date.now(),
+      method: "gen_call",
+      params: [{ type: "read", to: CONTRACT, from: senderAddress, data: serializedData, transaction_hash_variant: "latest-nonfinal" }]
+    })
   });
   const json = await response.json();
   if (json.error) throw new Error(json.error.message || JSON.stringify(json.error));
   return json.result;
 }
 
-function decodeResult(hexResult) {
-  if (!hexResult) return null;
-  try {
-    const hex = hexResult.startsWith("0x") ? hexResult.slice(2) : hexResult;
-    const bytes = new Uint8Array(hex.match(/.{1,2}/g).map(b => parseInt(b, 16)));
-    const text = new TextDecoder().decode(bytes);
-    return text;
-  } catch { return hexResult; }
-}
+// ── Read / Write ──
 
 async function read(method, args = []) {
   if (!client) { toast("Connect wallet first", false); return null; }
   try {
+    log(`READ ${method}(${safeStringify(args)})`);
     const raw = await retryCall(() => genRead(method, args));
-    const decoded = decodeResult(raw);
-    log("RESULT: " + (decoded || raw)?.toString().slice(0, 500));
-    if (!decoded) return null;
-    try { return JSON.parse(decoded.replace(/'/g, '"')); } catch { return decoded; }
+    const decoded = decodeGenResult(raw);
+    log("RESULT: " + safeStringify(decoded).slice(0, 500));
+    return decoded;
   } catch (e) {
     const msg = e?.message || e?.shortMessage || String(e);
     log("READ ERROR: " + msg);
@@ -114,6 +130,8 @@ async function write(method, args) {
     return null;
   }
 }
+
+// ── Wallet ──
 
 async function switchToStudionet() {
   try {
@@ -146,6 +164,8 @@ async function connect() {
   } catch (e) { log("Connect error: " + (e?.message || e)); toast("Failed: " + (e?.message || e), false); }
 }
 
+// ── 1. OPEN DISPUTE ──
+
 async function openDispute() {
   try {
     const id = document.getElementById("o-id").value.trim();
@@ -156,30 +176,42 @@ async function openDispute() {
     const evRaw = document.getElementById("o-evidence").value.trim();
     const escrow = document.getElementById("o-escrow").value;
     if (!id || !seller || !product || !complaint || !evRaw) { toast("Fill all fields", false); return; }
+    if (product.length < 3) { toast("Product name min 3 chars", false); return; }
     if (complaint.length < 20) { toast("Complaint min 20 chars", false); return; }
     if (!seller.startsWith("0x") || seller.length !== 42) { toast("Invalid seller address", false); return; }
     if (seller.toLowerCase() === account?.toLowerCase()) { toast("Cannot dispute yourself", false); return; }
     const evUrls = evRaw.split("\n").map(u => u.trim()).filter(u => u);
+    if (evUrls.length < 1) { toast("At least 1 evidence URL", false); return; }
     for (const u of evUrls) { if (!u.startsWith("https://")) { toast("Evidence must be HTTPS", false); return; } }
-    await write("open_dispute", [id.toLowerCase(), seller, product, BigInt(amount || "0"), complaint, evUrls.join(","), BigInt(escrow || "0")]);
+    if (parseInt(amount) <= 0) { toast("Order amount must be > 0", false); return; }
+    if (parseInt(escrow) <= 0) { toast("Escrow must be > 0", false); return; }
+    const tx = await write("open_dispute", [id.toLowerCase(), seller, product, BigInt(amount), complaint, evUrls.join(","), BigInt(escrow)]);
+    if (tx) {
+      // Auto-fill Respond tab
+      document.getElementById("r-id").value = id.toLowerCase();
+      toast("Dispute opened! Go to Respond tab for seller.", true);
+    }
   } catch (e) { log("openDispute: " + (e?.message || e)); toast("Error: " + (e?.message || e), false); }
 }
+
+// ── 2. LOAD DISPUTE (for Respond tab) ──
 
 async function loadForRespond() {
   const id = document.getElementById("r-id").value.trim();
   if (!id) { toast("Enter dispute ID", false); return; }
   const d = await read("get_dispute", [id.toLowerCase()]);
-  if (!d) return;
-  if (typeof d === "object") {
-    document.getElementById("r-product").textContent = d.product_name || "-";
-    document.getElementById("r-complaint").textContent = d.complaint || "-";
-    document.getElementById("r-escrow-val").textContent = d.escrow_buyer || "-";
-    document.getElementById("r-phase").textContent = d.phase || "-";
-    document.getElementById("r-info").classList.remove("hidden");
-    document.getElementById("r-escrow").value = d.escrow_buyer || "";
-    toast("Dispute loaded!");
-  }
+  if (!d || typeof d !== "object") return;
+  document.getElementById("r-product").textContent = d.product_name || "-";
+  document.getElementById("r-complaint").textContent = d.complaint || "-";
+  document.getElementById("r-escrow-val").textContent = d.escrow_buyer || "-";
+  document.getElementById("r-phase").textContent = d.phase || "-";
+  document.getElementById("r-info").classList.remove("hidden");
+  document.getElementById("r-escrow").value = d.escrow_buyer || "";
+  log("Phase: " + d.phase + " | Buyer: " + d.buyer + " | Seller: " + d.seller);
+  toast("Dispute loaded! Phase: " + d.phase);
 }
+
+// ── 3. SELLER RESPOND ──
 
 async function sellerRespond() {
   try {
@@ -190,17 +222,27 @@ async function sellerRespond() {
     if (!id || !defense || !evRaw) { toast("Fill all fields", false); return; }
     if (defense.length < 20) { toast("Defense min 20 chars", false); return; }
     const evUrls = evRaw.split("\n").map(u => u.trim()).filter(u => u);
-    await write("seller_respond", [id.toLowerCase(), defense, evUrls.join(","), BigInt(escrow || "0")]);
+    if (evUrls.length < 1) { toast("At least 1 evidence URL", false); return; }
+    for (const u of evUrls) { if (!u.startsWith("https://")) { toast("Evidence must be HTTPS", false); return; } }
+    const tx = await write("seller_respond", [id.toLowerCase(), defense, evUrls.join(","), BigInt(escrow || "0")]);
+    if (tx) {
+      document.getElementById("v-id").value = id.toLowerCase();
+      toast("Response submitted! Go to Resolve tab.", true);
+    }
   } catch (e) { log("sellerRespond: " + (e?.message || e)); toast("Error: " + (e?.message || e), false); }
 }
+
+// ── 4. RESOLVE (3-Jury Deliberation) ──
 
 async function resolve() {
   const id = document.getElementById("v-id").value.trim();
   if (!id) { toast("Enter dispute ID", false); return; }
   toast("Running 3-jury deliberation... (~2 min)");
-  await write("resolve", [id.toLowerCase()]);
-  await sleep(8000);
-  await readDispute();
+  const tx = await write("resolve", [id.toLowerCase()]);
+  if (tx) {
+    await sleep(10000); // Wait for consensus
+    await readDispute();
+  }
 }
 
 function resolveFromRespond() {
@@ -210,6 +252,8 @@ function resolveFromRespond() {
   tab("resolve");
   resolve();
 }
+
+// ── 5. READ DISPUTE (Resolve tab result) ──
 
 async function readDispute() {
   const id = document.getElementById("v-id").value.trim();
@@ -228,26 +272,58 @@ async function readDispute() {
       juryHtml += `<div class="jury"><span>Juror #${i+1}: </span><span class="jury-v ${jc}">${v}</span></div>`;
     });
   }
+  const canAppeal = d.phase === "settled" && (d.appeal_count || 0) < 1;
+  const appealHtml = canAppeal ? `
+    <div style="margin-top:1rem;padding-top:1rem;border-top:1px solid #1f2937;">
+      <h4 style="color:#f59e0b;margin-bottom:0.5rem;">Appeal</h4>
+      <label style="color:#9ca3af;font-size:0.85rem;">New Evidence URL (HTTPS)</label>
+      <input id="a-evidence" placeholder="https://imgur.com/new-evidence.jpg" style="width:100%;background:#1f2937;border:1px solid #374151;border-radius:8px;padding:0.6rem;color:#fff;font-size:0.9rem;margin-bottom:0.5rem;">
+      <button class="btn btn-sm" style="background:#374151;color:#fff;" onclick="window._appeal()">Appeal (1 chance)</button>
+    </div>
+  ` : "";
   document.getElementById("v-result").classList.remove("hidden");
   document.getElementById("v-card").innerHTML = `
     <div class="verdict verdict-${vClass}">
       <div class="v-label">${vText}</div>
       <p style="color:#9ca3af;">Phase: ${d.phase} | Escrow: ${d.escrow_buyer} / ${d.escrow_seller} GEN</p>
       <p style="color:#9ca3af;margin-top:0.5rem;">${d.reasoning || "No reasoning yet"}</p>
+      ${d.key_issues ? `<p style="color:#6b7280;font-size:0.8rem;margin-top:0.5rem;">Key issues: ${d.key_issues}</p>` : ""}
     </div>
     ${juryHtml}
-    <p style="color:#6b7280;font-size:0.8rem;margin-top:0.5rem;">Product: ${d.product_name} | Amount: ${d.order_amount} GEN</p>
+    <p style="color:#6b7280;font-size:0.8rem;margin-top:0.5rem;">Product: ${d.product_name} | Amount: ${d.order_amount} GEN | Appeals: ${d.appeal_count || 0}</p>
+    ${appealHtml}
   `;
 }
+
+// ── 6. APPEAL ──
+
+async function appeal() {
+  const id = document.getElementById("v-id").value.trim();
+  const evUrl = document.getElementById("a-evidence")?.value?.trim();
+  if (!id) { toast("Enter dispute ID", false); return; }
+  if (!evUrl || !evUrl.startsWith("https://")) { toast("Valid HTTPS evidence URL required", false); return; }
+  const tx = await write("appeal", [id.toLowerCase(), evUrl]);
+  if (tx) {
+    await sleep(5000);
+    await readDispute();
+    toast("Appeal submitted! New jury will deliberate.");
+  }
+}
+// Expose for inline onclick
+window._appeal = appeal;
+
+// ── 7. VIEW ALL DISPUTES ──
 
 async function loadIds() {
   const ids = await read("get_dispute_ids");
   if (!ids) return;
   const list = document.getElementById("d-list");
   const arr = Array.isArray(ids) ? ids : [];
-  if (!arr.length) { list.innerHTML = '<p style="color:#6b7280;">No disputes yet.</p>'; return; }
+  if (!arr.length) { list.innerHTML = '<p style="color:#6b7280;">No disputes yet. Open one!</p>'; return; }
   list.innerHTML = arr.map(id => `<div class="dispute" onclick="document.getElementById('v-id').value='${id}';tab('resolve');readDispute();"><strong>${id}</strong></div>`).join("");
 }
+
+// ── Event Bindings ──
 
 document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("connBtn")?.addEventListener("click", connect);
