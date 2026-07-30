@@ -37,7 +37,7 @@ Buyer opens dispute  →  Seller responds  →  3 AI Jurors deliberate  →  Maj
 | Field | Value |
 |-------|-------|
 | Network | GenLayer Studionet (Chain ID: 61999) |
-| Contract | `0x88F40F4787EE5543B8911783489c9BAC62d2Fe98` |
+| Contract | `0x8F1b58cBeADC7F02E69893fFa691739A2a1205A6` |
 | RPC | `https://studio.genlayer.com/api` |
 
 ## Contract Functions
