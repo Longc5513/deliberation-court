@@ -1,5 +1,4 @@
 # { "Depends": "py-genlayer:1jb45aa8ynh2a9c9xn3b7qqh8sm5q93hwfp7jqmwsfhh8jpz09h6" }
-
 from genlayer import *
 import json
 import re
@@ -10,39 +9,30 @@ ERROR_TRANSIENT = "[TRANSIENT]"
 ERROR_LLM = "[LLM_ERROR]"
 MAX_FETCH_CHARS = 6500
 JURY_SIZE = 3
-RESPONSE_WINDOW = 2880       # ~2 days
-EVIDENCE_WINDOW = 4320       # ~3 days
+RESPONSE_WINDOW = 2880
+EVIDENCE_WINDOW = 4320
 
 
 class DeliberationCourt(gl.Contract):
     """
-    Real marketplace dispute resolution with AI-driven fair judgment.
-    
-    Use case: Buyer claims product/service is bad, seller disagrees.
-    Both submit evidence. 3 independent AI jurors analyze ALL evidence
-    objectively and determine: full refund, partial refund, or no refund.
-    
-    No human judge. No single AI call. No bias.
-    GenLayer consensus ensures fair, transparent, trustless resolution.
-    
+    Real marketplace dispute resolution with AI-driven fair judgment and GEN escrow.
+
     Lifecycle:
-    1. Buyer opens dispute + deposits escrow
-    2. Seller responds + matches escrow
-    3. Both submit evidence independently
-    4. 3 AI jurors deliberate separately (each with consensus)
-    5. Majority vote determines outcome
-    6. Automatic settlement: winner gets escrow
+    1. Buyer opens dispute + deposits GEN escrow (payable)
+    2. Seller responds + matches escrow (payable)
+    3. 3 AI jurors deliberate separately (each with consensus)
+    4. Majority vote determines outcome
+    5. Automatic settlement: winner gets both escrows via emit_transfer
+    6. Appeal with new evidence (1 chance)
     """
     owner: Address
     disputes: TreeMap[str, str]
     dispute_ids: DynArray[str]
     reputation: TreeMap[Address, str]
     jury_votes: TreeMap[str, str]
-    court_fee_bps: bigint
 
     def __init__(self):
         self.owner = gl.message.sender_address
-        self.court_fee_bps = 500
 
     # ── Internal helpers ──
 
@@ -67,7 +57,7 @@ class DeliberationCourt(gl.Contract):
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Invalid {label} URL")
         if not c.startswith("https://"):
             raise gl.vm.UserError(f"{ERROR_EXPECTED} {label} must use https")
-        if re.search(r"(localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\. )", c):
+        if re.search(r"(localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)", c):
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Private URLs not allowed")
         return c
 
@@ -149,16 +139,15 @@ class DeliberationCourt(gl.Contract):
             "reasoning": r[:600],
         }
 
-    # ── 1. OPEN DISPUTE (buyer) ──
+    # ── 1. OPEN DISPUTE (buyer) — PAYABLE ──
 
-    @gl.public.write
+    @gl.public.write.payable
     def open_dispute(
         self, dispute_id: str, seller_address: str,
         product_name: str, order_amount: int,
         complaint: str, evidence_urls_csv: str,
-        escrow_amount: int,
     ) -> None:
-        """Buyer opens dispute about a purchase. Deposits escrow."""
+        """Buyer opens dispute. Must send GEN as escrow (gl.message.value)."""
         did = self._norm(dispute_id)
         if self._has(did):
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Already exists")
@@ -167,11 +156,12 @@ class DeliberationCourt(gl.Contract):
         if len(str(complaint).strip()) < 20:
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Complaint too short (min 20 chars)")
         order_amount = int(order_amount)
-        escrow_amount = int(escrow_amount)
         if order_amount <= 0:
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Order amount must be positive")
-        if escrow_amount <= 0:
-            raise gl.vm.UserError(f"{ERROR_EXPECTED} Escrow must be positive")
+
+        escrow_amount = gl.message.value
+        if escrow_amount == u256(0):
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Must send GEN as escrow")
 
         evidence_urls = []
         for u in str(evidence_urls_csv or "").split(","):
@@ -194,41 +184,46 @@ class DeliberationCourt(gl.Contract):
             "buyer_evidence_urls": evidence_urls,
             "seller_defense": "", "seller_evidence_urls": [],
             "phase": "open", "response_deadline": gl.vm.block_number + RESPONSE_WINDOW,
-            "evidence_deadline": 0, "escrow_buyer": escrow_amount, "escrow_seller": 0,
+            "evidence_deadline": 0, "escrow_buyer": int(escrow_amount), "escrow_seller": 0,
             "jury_verdicts": [], "majority_verdict": "", "final_verdict": "",
             "refund_pct": 0, "reasoning": "", "key_issues": "",
             "appeal_count": 0, "settled": False,
         })
         self.dispute_ids.append(did)
 
-    # ── 2. SELLER RESPONDS ──
+    # ── 2. SELLER RESPONDS — PAYABLE ──
 
-    @gl.public.write
+    @gl.public.write.payable
     def seller_respond(
         self, dispute_id: str, defense: str,
-        evidence_urls_csv: str, escrow_amount: int,
+        evidence_urls_csv: str,
     ) -> None:
-        """Seller responds with defense and matches escrow."""
+        """Seller responds with defense. Must match buyer escrow."""
         did = self._norm(dispute_id)
         d = self._load(did)
         self._assert_role(d, "seller")
         self._assert_phase(d, "open")
 
         if gl.vm.block_number > d["response_deadline"]:
+            # Auto refund to buyer
+            buyer_addr = Address(d["buyer"])
+            buyer_addr.emit_transfer(value=u256(d["escrow_buyer"]))
             d["final_verdict"] = "full_refund"
             d["refund_pct"] = 100
             d["reasoning"] = "Seller did not respond. Default full refund to buyer."
             d["settled"] = True
             d["phase"] = "settled"
+            d["escrow_buyer"] = 0
             self._save(did, d)
             self._update_rep(d, "full_refund")
-            raise gl.vm.UserError(f"{ERROR_EXPECTED} Deadline passed — default refund")
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Deadline passed — auto refund")
 
         if len(str(defense).strip()) < 20:
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Defense too short (min 20 chars)")
-        escrow_amount = int(escrow_amount)
-        if escrow_amount < d["escrow_buyer"]:
-            raise gl.vm.UserError(f"{ERROR_EXPECTED} Escrow must match buyer ({d['escrow_buyer']})")
+
+        escrow_sent = gl.message.value
+        if escrow_sent < u256(d["escrow_buyer"]):
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Must match buyer escrow ({d['escrow_buyer']} wei)")
 
         evidence_urls = []
         for u in str(evidence_urls_csv or "").split(","):
@@ -242,20 +237,16 @@ class DeliberationCourt(gl.Contract):
 
         d["seller_defense"] = str(defense).strip()
         d["seller_evidence_urls"] = evidence_urls
-        d["escrow_seller"] = escrow_amount
+        d["escrow_seller"] = int(escrow_sent)
         d["phase"] = "evidence_closed"
         d["evidence_deadline"] = gl.vm.block_number + EVIDENCE_WINDOW
         self._save(did, d)
 
-    # ── 3. CLOSE EVIDENCE & DELIBERATE ──
+    # ── 3. RESOLVE (3-Jury Deliberation) ──
 
     @gl.public.write
     def resolve(self, dispute_id: str) -> None:
-        """
-        Run 3-jury deliberation. Each juror independently analyzes
-        ALL evidence from both sides and delivers a fair verdict.
-        Majority vote determines outcome. Automatic settlement.
-        """
+        """Run 3-jury deliberation. Settle escrow based on verdict."""
         did = self._norm(dispute_id)
         d = self._load(did)
         self._assert_phase(d, "evidence_closed")
@@ -263,7 +254,6 @@ class DeliberationCourt(gl.Contract):
         d["phase"] = "deliberating"
         self._save(did, d)
 
-        # Fetch all evidence
         buyer_ev = ""
         for i, url in enumerate(d["buyer_evidence_urls"]):
             buyer_ev += f"\n--- Buyer Evidence #{i+1} ---\n"
@@ -281,24 +271,19 @@ class DeliberationCourt(gl.Contract):
         counts = {"full_refund": 0, "partial_refund": 0, "no_refund": 0, "undetermined": 0}
 
         for ji in range(JURY_SIZE):
-            vote = self._jury_deliberate(
-                d, ji, buyer_ev, seller_ev, buyer_rep, seller_rep
-            )
+            vote = self._jury_deliberate(d, ji, buyer_ev, seller_ev, buyer_rep, seller_rep)
             votes.append(vote)
             counts[vote["verdict"]] = counts[vote["verdict"]] + 1
 
         self._save_votes(did, votes)
 
-        # Majority vote
         majority = max(counts, key=counts.get)
         if counts[majority] <= JURY_SIZE // 2:
             majority = "undetermined"
 
-        # Aggregate refund %
         refund_pcts = [v["refund_pct"] for v in votes if v["verdict"] != "undetermined"]
         avg_refund = sum(refund_pcts) // max(len(refund_pcts), 1)
 
-        # If undetermined majority, split the difference
         if majority == "undetermined":
             avg_refund = 50
 
@@ -314,12 +299,37 @@ class DeliberationCourt(gl.Contract):
         d["key_issues"] = all_issues[:500]
         d["settled"] = True
         d["phase"] = "settled"
-        self._save(did, d)
 
+        # ── SETTLE ESCROW ──
+        total_escrow = d["escrow_buyer"] + d["escrow_seller"]
+        buyer_addr = Address(d["buyer"])
+        seller_addr = Address(d["seller"])
+
+        if majority == "full_refund":
+            # Buyer gets everything back
+            buyer_addr.emit_transfer(value=u256(total_escrow))
+            d["escrow_buyer"] = 0
+            d["escrow_seller"] = 0
+        elif majority == "no_refund":
+            # Seller gets everything
+            seller_addr.emit_transfer(value=u256(total_escrow))
+            d["escrow_buyer"] = 0
+            d["escrow_seller"] = 0
+        else:
+            # Partial: split by refund_pct
+            buyer_share = total_escrow * avg_refund // 100
+            seller_share = total_escrow - buyer_share
+            if buyer_share > 0:
+                buyer_addr.emit_transfer(value=u256(buyer_share))
+            if seller_share > 0:
+                seller_addr.emit_transfer(value=u256(seller_share))
+            d["escrow_buyer"] = 0
+            d["escrow_seller"] = 0
+
+        self._save(did, d)
         self._update_rep(d, majority)
 
     def _jury_deliberate(self, d, ji, buyer_ev, seller_ev, buyer_rep, seller_rep):
-        """One juror independently analyzes ALL evidence."""
         prompt = f"""
 You are Juror #{ji + 1} in a {JURY_SIZE}-juror dispute resolution court.
 Analyze this marketplace dispute FAIRLY based on ALL evidence.
@@ -338,12 +348,12 @@ Seller defense: {d["seller_defense"]}
 
 BUYER (address: {d["buyer"]}):
 - Reputation: {buyer_rep["wins"]}W/{buyer_rep["losses"]}L in {buyer_rep["disputes"]} disputes
-- Escrow: {d["escrow_buyer"]}
+- Escrow: {d["escrow_buyer"]} wei
 - Evidence: {buyer_ev}
 
 SELLER (address: {d["seller"]}):
 - Reputation: {seller_rep["wins"]}W/{seller_rep["losses"]}L in {seller_rep["disputes"]} disputes
-- Escrow: {d["escrow_seller"]}
+- Escrow: {d["escrow_seller"]} wei
 - Evidence: {seller_ev}
 
 Return JSON:
@@ -375,7 +385,6 @@ Return JSON:
         return gl.vm.run_nondet_unsafe(leader_fn, validator_fn)
 
     def _update_rep(self, d, verdict):
-        """Update reputation based on outcome."""
         br = self._load_rep(d["buyer"])
         sr = self._load_rep(d["seller"])
         if verdict == "full_refund":
@@ -389,15 +398,18 @@ Return JSON:
 
     # ── 4. APPEAL ──
 
-    @gl.public.write
+    @gl.public.write.payable
     def appeal(self, dispute_id: str, new_evidence_url: str) -> None:
-        """Loser appeals with new evidence. Fresh jury."""
+        """Loser appeals with new evidence. Must deposit appeal bond."""
         did = self._norm(dispute_id)
         d = self._load(did)
         self._assert_role(d, "party")
         self._assert_phase(d, "settled")
         if d["appeal_count"] >= 1:
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Appeal already used")
+
+        if gl.message.value == u256(0):
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Must send GEN as appeal bond")
 
         s = str(gl.message.sender_address)
         if d["final_verdict"] == "full_refund" and s != d["seller"]:
@@ -408,8 +420,10 @@ Return JSON:
         d["appeal_count"] += 1
         if s == d["buyer"]:
             d["buyer_evidence_urls"].append(self._url(new_evidence_url, "appeal evidence"))
+            d["escrow_buyer"] = d["escrow_buyer"] + int(gl.message.value)
         else:
             d["seller_evidence_urls"].append(self._url(new_evidence_url, "appeal evidence"))
+            d["escrow_seller"] = d["escrow_seller"] + int(gl.message.value)
 
         d["settled"] = False
         d["final_verdict"] = ""
@@ -457,3 +471,7 @@ Return JSON:
             f";seller_escrow={d['escrow_seller']}"
             f";appeals={d['appeal_count']}"
         )
+
+    @gl.public.view
+    def get_balance(self) -> u256:
+        return self.balance

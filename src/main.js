@@ -1,6 +1,6 @@
 import { createClient, abi } from "genlayer-js";
 import { studionet } from "genlayer-js/chains";
-import { toHex, toRlp, fromHex } from "viem";
+import { toHex, toRlp, fromHex, parseEther } from "viem";
 
 const { encode, decode, makeCalldataObject } = abi.calldata;
 const CONTRACT = "0x88F40F4787EE5543B8911783489c9BAC62d2Fe98";
@@ -9,8 +9,6 @@ const RPC_URL = "https://studio.genlayer.com/api";
 let client = null;
 let account = null;
 const logs = [];
-
-// ── Utilities ──
 
 function serialize(data) { return toRlp(data.map(d => toHex(d))); }
 
@@ -44,9 +42,8 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 async function retryCall(fn, maxRetries = 4, delayMs = 6000) {
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    try {
-      return await fn();
-    } catch (e) {
+    try { return await fn(); }
+    catch (e) {
       const msg = e?.message || e?.shortMessage || String(e);
       if ((msg.includes("rate limit") || msg.includes("Failed to fetch") || msg.includes("429") || msg.includes("503")) && attempt < maxRetries) {
         log(`Retry ${attempt}/${maxRetries} in ${delayMs/1000}s...`);
@@ -58,9 +55,8 @@ async function retryCall(fn, maxRetries = 4, delayMs = 6000) {
   }
 }
 
-// ── GenLayer RPC ──
+// ── GenLayer RPC (direct gen_call with proper msgpack encoding) ──
 
-// Extract result from gen_call response (same logic as genlayer-js)
 function extractGenCallResult(result) {
   if (typeof result === "string") return "0x" + result;
   if (result && typeof result === "object" && "data" in result) {
@@ -70,14 +66,12 @@ function extractGenCallResult(result) {
   throw new Error("Unexpected gen_call response: " + JSON.stringify(result));
 }
 
-// Decode msgpack result to JS object (same as genlayer-js readContract)
 function decodeGenResult(hexResult) {
   const prefixed = extractGenCallResult(hexResult);
   const bytes = fromHex(prefixed, "bytes");
   return decode(bytes);
 }
 
-// Direct gen_call for reads — proper msgpack encoding
 async function genRead(functionName, args = []) {
   const senderAddress = account || "0x0000000000000000000000000000000000000000";
   const encodedData = [encode(makeCalldataObject(functionName, args)), false];
@@ -114,12 +108,14 @@ async function read(method, args = []) {
   }
 }
 
-async function write(method, args) {
+async function write(method, args, value = 0n) {
   if (!client) { toast("Connect wallet first", false); return null; }
   try {
-    log(`WRITE ${method}(${safeStringify(args)})`);
+    log(`WRITE ${method}(${safeStringify(args)}) value=${value} wei`);
     toast("Sending transaction...");
-    const tx = await retryCall(() => client.writeContract({ address: CONTRACT, functionName: method, args }));
+    const tx = await retryCall(() => client.writeContract({
+      address: CONTRACT, functionName: method, args, value
+    }));
     log("TX hash: " + tx);
     toast("Transaction sent!");
     return tx;
@@ -164,7 +160,7 @@ async function connect() {
   } catch (e) { log("Connect error: " + (e?.message || e)); toast("Failed: " + (e?.message || e), false); }
 }
 
-// ── 1. OPEN DISPUTE ──
+// ── 1. OPEN DISPUTE (payable — sends GEN escrow) ──
 
 async function openDispute() {
   try {
@@ -184,17 +180,17 @@ async function openDispute() {
     if (evUrls.length < 1) { toast("At least 1 evidence URL", false); return; }
     for (const u of evUrls) { if (!u.startsWith("https://")) { toast("Evidence must be HTTPS", false); return; } }
     if (parseInt(amount) <= 0) { toast("Order amount must be > 0", false); return; }
-    if (parseInt(escrow) <= 0) { toast("Escrow must be > 0", false); return; }
-    const tx = await write("open_dispute", [id.toLowerCase(), seller, product, BigInt(amount), complaint, evUrls.join(","), BigInt(escrow)]);
+    if (!escrow || parseInt(escrow) <= 0) { toast("Escrow must be > 0", false); return; }
+    const escrowWei = parseEther(escrow); // Convert GEN to wei
+    const tx = await write("open_dispute", [id.toLowerCase(), seller, product, BigInt(amount), complaint, evUrls.join(",")], escrowWei);
     if (tx) {
-      // Auto-fill Respond tab
       document.getElementById("r-id").value = id.toLowerCase();
-      toast("Dispute opened! Go to Respond tab for seller.", true);
+      toast("Dispute opened with " + escrow + " GEN escrow!", true);
     }
   } catch (e) { log("openDispute: " + (e?.message || e)); toast("Error: " + (e?.message || e), false); }
 }
 
-// ── 2. LOAD DISPUTE (for Respond tab) ──
+// ── 2. LOAD DISPUTE ──
 
 async function loadForRespond() {
   const id = document.getElementById("r-id").value.trim();
@@ -203,15 +199,15 @@ async function loadForRespond() {
   if (!d || typeof d !== "object") return;
   document.getElementById("r-product").textContent = d.product_name || "-";
   document.getElementById("r-complaint").textContent = d.complaint || "-";
-  document.getElementById("r-escrow-val").textContent = d.escrow_buyer || "-";
+  document.getElementById("r-escrow-val").textContent = (Number(d.escrow_buyer) / 1e18).toFixed(4) + " GEN";
   document.getElementById("r-phase").textContent = d.phase || "-";
   document.getElementById("r-info").classList.remove("hidden");
-  document.getElementById("r-escrow").value = d.escrow_buyer || "";
-  log("Phase: " + d.phase + " | Buyer: " + d.buyer + " | Seller: " + d.seller);
+  document.getElementById("r-escrow").value = (Number(d.escrow_buyer) / 1e18).toFixed(4);
+  log("Phase: " + d.phase + " | Escrow: " + d.escrow_buyer + " wei");
   toast("Dispute loaded! Phase: " + d.phase);
 }
 
-// ── 3. SELLER RESPOND ──
+// ── 3. SELLER RESPOND (payable — matches buyer escrow) ──
 
 async function sellerRespond() {
   try {
@@ -224,25 +220,24 @@ async function sellerRespond() {
     const evUrls = evRaw.split("\n").map(u => u.trim()).filter(u => u);
     if (evUrls.length < 1) { toast("At least 1 evidence URL", false); return; }
     for (const u of evUrls) { if (!u.startsWith("https://")) { toast("Evidence must be HTTPS", false); return; } }
-    const tx = await write("seller_respond", [id.toLowerCase(), defense, evUrls.join(","), BigInt(escrow || "0")]);
+    if (!escrow || parseFloat(escrow) <= 0) { toast("Must match buyer escrow", false); return; }
+    const escrowWei = parseEther(escrow);
+    const tx = await write("seller_respond", [id.toLowerCase(), defense, evUrls.join(",")], escrowWei);
     if (tx) {
       document.getElementById("v-id").value = id.toLowerCase();
-      toast("Response submitted! Go to Resolve tab.", true);
+      toast("Response submitted with " + escrow + " GEN escrow!", true);
     }
   } catch (e) { log("sellerRespond: " + (e?.message || e)); toast("Error: " + (e?.message || e), false); }
 }
 
-// ── 4. RESOLVE (3-Jury Deliberation) ──
+// ── 4. RESOLVE ──
 
 async function resolve() {
   const id = document.getElementById("v-id").value.trim();
   if (!id) { toast("Enter dispute ID", false); return; }
   toast("Running 3-jury deliberation... (~2 min)");
   const tx = await write("resolve", [id.toLowerCase()]);
-  if (tx) {
-    await sleep(10000); // Wait for consensus
-    await readDispute();
-  }
+  if (tx) { await sleep(10000); await readDispute(); }
 }
 
 function resolveFromRespond() {
@@ -253,7 +248,7 @@ function resolveFromRespond() {
   resolve();
 }
 
-// ── 5. READ DISPUTE (Resolve tab result) ──
+// ── 5. READ DISPUTE ──
 
 async function readDispute() {
   const id = document.getElementById("v-id").value.trim();
@@ -275,17 +270,19 @@ async function readDispute() {
   const canAppeal = d.phase === "settled" && (d.appeal_count || 0) < 1;
   const appealHtml = canAppeal ? `
     <div style="margin-top:1rem;padding-top:1rem;border-top:1px solid #1f2937;">
-      <h4 style="color:#f59e0b;margin-bottom:0.5rem;">Appeal</h4>
+      <h4 style="color:#f59e0b;margin-bottom:0.5rem;">Appeal (1 chance, must send GEN bond)</h4>
       <label style="color:#9ca3af;font-size:0.85rem;">New Evidence URL (HTTPS)</label>
       <input id="a-evidence" placeholder="https://imgur.com/new-evidence.jpg" style="width:100%;background:#1f2937;border:1px solid #374151;border-radius:8px;padding:0.6rem;color:#fff;font-size:0.9rem;margin-bottom:0.5rem;">
-      <button class="btn btn-sm" style="background:#374151;color:#fff;" onclick="window._appeal()">Appeal (1 chance)</button>
+      <label style="color:#9ca3af;font-size:0.85rem;">Appeal Bond (GEN)</label>
+      <input id="a-bond" type="number" placeholder="1" step="0.01" style="width:100%;background:#1f2937;border:1px solid #374151;border-radius:8px;padding:0.6rem;color:#fff;font-size:0.9rem;margin-bottom:0.5rem;">
+      <button class="btn btn-sm" style="background:#374151;color:#fff;" onclick="window._appeal()">Appeal</button>
     </div>
   ` : "";
   document.getElementById("v-result").classList.remove("hidden");
   document.getElementById("v-card").innerHTML = `
     <div class="verdict verdict-${vClass}">
       <div class="v-label">${vText}</div>
-      <p style="color:#9ca3af;">Phase: ${d.phase} | Escrow: ${d.escrow_buyer} / ${d.escrow_seller} GEN</p>
+      <p style="color:#9ca3af;">Phase: ${d.phase} | Escrow: ${(Number(d.escrow_buyer)/1e18).toFixed(4)} / ${(Number(d.escrow_seller)/1e18).toFixed(4)} GEN</p>
       <p style="color:#9ca3af;margin-top:0.5rem;">${d.reasoning || "No reasoning yet"}</p>
       ${d.key_issues ? `<p style="color:#6b7280;font-size:0.8rem;margin-top:0.5rem;">Key issues: ${d.key_issues}</p>` : ""}
     </div>
@@ -295,21 +292,19 @@ async function readDispute() {
   `;
 }
 
-// ── 6. APPEAL ──
+// ── 6. APPEAL (payable) ──
 
 async function appeal() {
   const id = document.getElementById("v-id").value.trim();
   const evUrl = document.getElementById("a-evidence")?.value?.trim();
+  const bond = document.getElementById("a-bond")?.value;
   if (!id) { toast("Enter dispute ID", false); return; }
   if (!evUrl || !evUrl.startsWith("https://")) { toast("Valid HTTPS evidence URL required", false); return; }
-  const tx = await write("appeal", [id.toLowerCase(), evUrl]);
-  if (tx) {
-    await sleep(5000);
-    await readDispute();
-    toast("Appeal submitted! New jury will deliberate.");
-  }
+  if (!bond || parseFloat(bond) <= 0) { toast("Must send appeal bond", false); return; }
+  const bondWei = parseEther(bond);
+  const tx = await write("appeal", [id.toLowerCase(), evUrl], bondWei);
+  if (tx) { await sleep(5000); await readDispute(); toast("Appeal submitted!"); }
 }
-// Expose for inline onclick
 window._appeal = appeal;
 
 // ── 7. VIEW ALL DISPUTES ──
@@ -323,7 +318,7 @@ async function loadIds() {
   list.innerHTML = arr.map(id => `<div class="dispute" onclick="document.getElementById('v-id').value='${id}';tab('resolve');readDispute();"><strong>${id}</strong></div>`).join("");
 }
 
-// ── Event Bindings ──
+// ── Events ──
 
 document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("connBtn")?.addEventListener("click", connect);

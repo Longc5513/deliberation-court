@@ -96,9 +96,10 @@
       <textarea id="o-complaint" placeholder="Describe what went wrong..."></textarea>
       <label>Evidence URLs (one per line, HTTPS)</label>
       <textarea id="o-evidence" placeholder="https://imgur.com/photo1.jpg&#10;https://imgur.com/chat.png"></textarea>
-      <label>Escrow Amount (GEN)</label>
-      <input id="o-escrow" type="number" placeholder="50">
-      <button class="btn btn-primary mt" id="o-open">Open Dispute</button>
+      <label>Escrow Amount (GEN) — sent with transaction</label>
+      <input id="o-escrow" type="number" placeholder="0.5" step="0.01">
+      <div class="hint">This GEN will be locked as your escrow deposit</div>
+      <button class="btn btn-primary mt" id="o-open">Open Dispute + Deposit Escrow</button>
     </div>
   </div>
 
@@ -122,10 +123,11 @@
       <label>Evidence URLs (one per line)</label>
       <textarea id="r-evidence" placeholder="https://imgur.com/shipping-proof.jpg"></textarea>
       <div class="hint">Shipping proof, product photos, quality certificates</div>
-      <label>Match Escrow (GEN)</label>
-      <input id="r-escrow" type="number" placeholder="50">
+      <label>Match Escrow (GEN) — sent with transaction</label>
+      <input id="r-escrow" type="number" placeholder="0.5" step="0.01">
+      <div class="hint">Must match buyer's escrow amount</div>
       <div class="flex mt">
-        <button class="btn btn-primary" id="r-submit">Submit Response</button>
+        <button class="btn btn-primary" id="r-submit">Submit Response + Deposit Escrow</button>
         <button class="btn btn-sm" style="background:#374151;color:#fff;" id="r-resolve">Resolve Now</button>
       </div>
     </div>
