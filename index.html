@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Deliberation Court</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0a0a0a; color: #e0e0e0; min-height: 100vh; }
+    .container { max-width: 800px; margin: 0 auto; padding: 1.5rem; }
+    h1 { color: #fff; margin-bottom: 0.25rem; }
+    h1 span { color: #f59e0b; }
+    .sub { color: #9ca3af; margin-bottom: 1.5rem; font-size: 0.9rem; }
+    .badge { display: inline-block; background: #064e3b; color: #34d399; padding: 0.2rem 0.6rem; border-radius: 9999px; font-size: 0.75rem; margin-bottom: 0.5rem; }
+    .tabs { display: flex; gap: 0.25rem; border-bottom: 1px solid #1f2937; margin-bottom: 1.5rem; }
+    .tab { padding: 0.75rem 1rem; cursor: pointer; color: #6b7280; border-bottom: 2px solid transparent; font-size: 0.9rem; }
+    .tab:hover { color: #d1d5db; }
+    .tab.active { color: #f59e0b; border-bottom-color: #f59e0b; }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .card { background: #111; border: 1px solid #1f2937; border-radius: 12px; padding: 1.5rem; margin-bottom: 1rem; }
+    .card h3 { color: #f59e0b; margin-bottom: 1rem; }
+    label { display: block; color: #9ca3af; font-size: 0.85rem; margin: 0.8rem 0 0.3rem; }
+    label:first-of-type { margin-top: 0; }
+    input, textarea { width: 100%; background: #1f2937; border: 1px solid #374151; border-radius: 8px; padding: 0.6rem; color: #fff; font-size: 0.9rem; }
+    input:focus, textarea:focus { border-color: #f59e0b; outline: none; }
+    textarea { min-height: 70px; resize: vertical; }
+    .hint { color: #6b7280; font-size: 0.75rem; }
+    .btn { padding: 0.7rem 1.5rem; border: none; border-radius: 8px; cursor: pointer; font-size: 0.9rem; font-weight: 600; }
+    .btn-primary { background: #f59e0b; color: #000; }
+    .btn-primary:hover { background: #d97706; }
+    .btn-sm { padding: 0.4rem 0.8rem; font-size: 0.8rem; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .bar { background: #111; border: 1px solid #1f2937; border-radius: 12px; padding: 0.75rem 1rem; margin-bottom: 1.5rem; display: flex; justify-content: space-between; align-items: center; }
+    .addr { font-family: monospace; color: #93c5fd; font-size: 0.85rem; }
+    .dispute { background: #111; border: 1px solid #1f2937; border-radius: 12px; padding: 1rem; margin-bottom: 0.75rem; cursor: pointer; }
+    .dispute:hover { border-color: #f59e0b; }
+    .verdict { border: 2px solid; border-radius: 12px; padding: 1.5rem; margin: 1rem 0; }
+    .verdict-full { border-color: #34d399; }
+    .verdict-full .v-label { color: #34d399; }
+    .verdict-partial { border-color: #fbbf24; }
+    .verdict-partial .v-label { color: #fbbf24; }
+    .verdict-none { border-color: #ef4444; }
+    .verdict-none .v-label { color: #ef4444; }
+    .v-label { font-size: 1.3rem; font-weight: bold; margin-bottom: 0.5rem; }
+    .jury { background: #1f2937; border-radius: 8px; padding: 0.75rem; margin: 0.5rem 0; }
+    .jury-v { font-weight: bold; }
+    .jury-v.full { color: #34d399; }
+    .jury-v.partial { color: #fbbf24; }
+    .jury-v.none { color: #ef4444; }
+    .toast { position: fixed; bottom: 1.5rem; right: 1.5rem; background: #1f2937; border: 1px solid #374151; border-radius: 12px; padding: 0.75rem 1.25rem; color: #fff; z-index: 100; display: none; max-width: 350px; }
+    .toast.show { display: block; }
+    .toast.ok { border-color: #34d399; }
+    .toast.err { border-color: #ef4444; }
+    .hidden { display: none; }
+    .mt { margin-top: 0.75rem; }
+    .flex { display: flex; gap: 0.5rem; align-items: center; }
+    .log { background: #0f172a; border: 1px solid #1e293b; border-radius: 8px; padding: 1rem; font-family: monospace; font-size: 0.8rem; color: #94a3b8; max-height: 400px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <div class="badge">Deliberation Court v2</div>
+  <h1>🏛️ Deliberation <span>Court</span></h1>
+  <p class="sub">Marketplace dispute resolution — 3 AI jurors, majority vote, automatic settlement</p>
+
+  <div class="bar">
+    <div class="flex">
+      <span id="status">Not connected</span>
+      <span id="addr" class="addr hidden"></span>
+    </div>
+    <button class="btn btn-primary btn-sm" id="connBtn">Connect</button>
+  </div>
+
+  <div class="tabs">
+    <div class="tab active" data-tab="open">Open Dispute</div>
+    <div class="tab" data-tab="respond">Respond</div>
+    <div class="tab" data-tab="resolve">Resolve</div>
+    <div class="tab" data-tab="view">View</div>
+    <div class="tab" data-tab="log">Log</div>
+  </div>
+
+  <!-- OPEN -->
+  <div id="p-open" class="panel active">
+    <div class="card">
+      <h3>Open Dispute (Buyer)</h3>
+      <label>Dispute ID</label>
+      <input id="o-id" placeholder="order-123">
+      <label>Seller Address (0x...)</label>
+      <input id="o-seller" placeholder="0x...">
+      <label>Product Name</label>
+      <input id="o-product" placeholder="iPhone 15 Pro">
+      <label>Order Amount (GEN)</label>
+      <input id="o-amount" type="number" placeholder="100">
+      <label>Complaint (min 20 chars)</label>
+      <textarea id="o-complaint" placeholder="Describe what went wrong..."></textarea>
+      <label>Evidence URLs (one per line, HTTPS)</label>
+      <textarea id="o-evidence" placeholder="https://imgur.com/photo1.jpg&#10;https://imgur.com/chat.png"></textarea>
+      <label>Escrow Amount (GEN)</label>
+      <input id="o-escrow" type="number" placeholder="50">
+      <button class="btn btn-primary mt" id="o-open">Open Dispute</button>
+    </div>
+  </div>
+
+  <!-- RESPOND -->
+  <div id="p-respond" class="panel">
+    <div class="card">
+      <h3>Seller Response</h3>
+      <label>Dispute ID</label>
+      <div class="flex">
+        <input id="r-id" placeholder="order-123" style="flex:1;">
+        <button class="btn btn-sm" style="background:#374151;color:#fff;" id="r-load">Load Dispute</button>
+      </div>
+      <div id="r-info" class="hidden" style="background:#1f2937;border-radius:8px;padding:0.75rem;margin-top:0.75rem;">
+        <p><strong>Product:</strong> <span id="r-product">-</span></p>
+        <p><strong>Complaint:</strong> <span id="r-complaint" style="color:#9ca3af;">-</span></p>
+        <p><strong>Buyer Escrow:</strong> <span id="r-escrow-val" style="color:#f59e0b;">-</span> GEN</p>
+        <p><strong>Phase:</strong> <span id="r-phase">-</span></p>
+      </div>
+      <label>Defense (min 20 chars)</label>
+      <textarea id="r-defense" placeholder="Explain your side..."></textarea>
+      <label>Evidence URLs (one per line)</label>
+      <textarea id="r-evidence" placeholder="https://imgur.com/shipping-proof.jpg"></textarea>
+      <div class="hint">Shipping proof, product photos, quality certificates</div>
+      <label>Match Escrow (GEN)</label>
+      <input id="r-escrow" type="number" placeholder="50">
+      <div class="flex mt">
+        <button class="btn btn-primary" id="r-submit">Submit Response</button>
+        <button class="btn btn-sm" style="background:#374151;color:#fff;" id="r-resolve">Resolve Now</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- RESOLVE -->
+  <div id="p-resolve" class="panel">
+    <div class="card">
+      <h3>Resolve Dispute</h3>
+      <p style="color:#9ca3af;margin-bottom:1rem;">Run 3-jury deliberation. Each juror independently analyzes ALL evidence.</p>
+      <label>Dispute ID</label>
+      <input id="v-id" placeholder="order-123">
+      <div class="flex mt">
+        <button class="btn btn-primary" id="v-resolve">⚖️ Run 3-Jury Deliberation</button>
+        <button class="btn btn-sm" style="background:#374151;color:#fff;" id="v-read">Read State</button>
+      </div>
+    </div>
+    <div id="v-result" class="hidden">
+      <div class="card" id="v-card"></div>
+    </div>
+  </div>
+
+  <!-- VIEW -->
+  <div id="p-view" class="panel">
+    <div class="card">
+      <h3>All Disputes</h3>
+      <button class="btn btn-sm" style="background:#374151;color:#fff;" id="v-load-ids">Refresh</button>
+      <div id="d-list" class="mt"></div>
+    </div>
+  </div>
+
+  <!-- LOG -->
+  <div id="p-log" class="panel">
+    <div class="card">
+      <h3>Transaction Log</h3>
+      <div id="log" class="log">Waiting for transactions...</div>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+<script type="module" src="/main.js"></script>
+</body>
+</html>

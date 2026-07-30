@@ -1,0 +1,16 @@
+{
+  "name": "deliberation-court",
+  "version": "2.0.0",
+  "description": "Multi-jury marketplace dispute resolution on GenLayer",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/submission-proof.test.mjs",
+    "dev": "npx vite",
+    "build": "npx esbuild src/main.js --bundle --format=esm --outfile=dist/main.js --platform=browser && cp index.html dist/index.html",
+    "deploy:contract": "genlayer deploy --contract contracts/deliberation_court.py"
+  },
+  "dependencies": {
+    "esbuild": "^0.28.1",
+    "genlayer-js": "*"
+  }
+}
