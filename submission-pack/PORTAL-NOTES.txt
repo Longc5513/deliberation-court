@@ -1,0 +1,16 @@
+Deliberation Court — marketplace dispute resolution on GenLayer. 3 independent AI jurors analyze evidence from both sides, deliberate through leader/validator consensus, and automatically settle real GEN escrow via emit_transfer.
+
+Key features:
+- Real GEN escrow custody (payable methods, not internal accounting)
+- 3-jury AI deliberation with independent consensus per juror
+- Evidence fetched and analyzed on-chain via gl.nondet.web.get
+- Automatic settlement: full_refund / partial_refund / no_refund split by majority vote
+- Appeal system with bond deposit and fresh jury
+- Reputation tracking per address
+- URL validation (HTTPS-only, private IP blocking), prompt injection protection
+
+Contract: 0x8F1b58cBeADC7F02E69893fFa691739A2a1205A6 (Studionet 61999)
+Contract code: 477 lines Python intelligent contract in repo
+Tests: 70 tests across 14 suites (validation, consensus, settlement, lifecycle)
+Frontend: Vanilla JS + genlayer-js SDK, real wallet (OKX/MetaMask), dark mode UI
+Live demo: working wallet connect, dispute creation, seller response, jury resolution, appeal
