@@ -69,12 +69,13 @@ class DeliberationCourt(gl.Contract):
         self.disputes[did] = json.dumps(d, sort_keys=True)
 
     def _load_rep(self, addr: str) -> dict:
-        if addr in self.reputation:
-            return json.loads(self.reputation[addr])
+        a = Address(addr)
+        if a in self.reputation:
+            return json.loads(self.reputation[a])
         return {"wins": 0, "losses": 0, "draws": 0, "disputes": 0}
 
     def _save_rep(self, addr: str, r: dict) -> None:
-        self.reputation[addr] = json.dumps(r, sort_keys=True)
+        self.reputation[Address(addr)] = json.dumps(r, sort_keys=True)
 
     def _load_votes(self, did: str) -> list:
         if did in self.jury_votes:
