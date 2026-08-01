@@ -152,7 +152,7 @@ async function switchToStudionet() {
     if (e.code === 4902 || e?.data?.originalError?.code === 4902) {
       await window.ethereum.request({
         method: "wallet_addEthereumChain",
-        params: [{ chainId: CHAIN_ID_HEX, chainName: "Genlayer Studio Network", rpcUrls: [RPC_URL], nativeCurrency: { name: "GEN Token", symbol: "GEN", decimals: 18 }, blockExplorerUrls: ["https://genlayer-explorer.vercel.app"] }],
+        params: [{ chainId: CHAIN_ID_HEX, chainName: "Genlayer Studio Network", rpcUrls: [RPC_URL], nativeCurrency: { name: "GEN Token", symbol: "GEN", decimals: 18 }, blockExplorerUrls: ["https://explorer-studio.genlayer.com"] }],
       });
     } else { throw e; }
   }
