@@ -117,7 +117,23 @@ async function write(method, args, value = 0n) {
       address: CONTRACT, functionName: method, args, value
     }));
     log("TX hash: " + tx);
-    toast("Transaction sent!");
+    toast("TX sent! Waiting for confirmation...");
+    // Wait for receipt to catch on-chain errors
+    try {
+      const receipt = await client.waitForTransactionReceipt({ hash: tx, retries: 60, interval: 2000 });
+      const status = receipt?.status || receipt?.execution_result;
+      if (status && status !== "success" && status !== "ACCEPTED") {
+        const err = receipt?.error || receipt?.revert_reason || "Transaction reverted on-chain";
+        log("TX FAILED on-chain: " + err);
+        toast("Failed: " + err, false);
+        return null;
+      }
+      log("TX confirmed: " + tx);
+      toast("Transaction confirmed!");
+    } catch (waitErr) {
+      log("TX confirm timeout (may still succeed): " + (waitErr?.message || waitErr));
+      toast("TX sent but confirmation timed out", false);
+    }
     return tx;
   } catch (e) {
     const msg = e?.message || e?.shortMessage || e?.details || String(e);
@@ -172,6 +188,7 @@ async function openDispute() {
     const evRaw = document.getElementById("o-evidence").value.trim();
     const escrow = document.getElementById("o-escrow").value;
     if (!id || !seller || !product || !complaint || !evRaw) { toast("Fill all fields", false); return; }
+    if (id.length < 4) { toast("Dispute ID min 4 characters", false); return; }
     if (product.length < 3) { toast("Product name min 3 chars", false); return; }
     if (complaint.length < 20) { toast("Complaint min 20 chars", false); return; }
     if (!seller.startsWith("0x") || seller.length !== 42) { toast("Invalid seller address", false); return; }
