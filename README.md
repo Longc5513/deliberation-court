@@ -2,7 +2,8 @@
 
 Real marketplace dispute resolution on GenLayer — 3 AI jurors, majority vote, GEN escrow custody, automatic settlement.
 
-**Live:** https://deliberation-court.vercel.app/
+**Live:** https://deliberation-court.vercel.app/  
+**Contract:** `0x86f0Aa3E49111c7339aE4E320f852c69990d0F51` (Studionet 61999)
 
 ## How It Works
 
@@ -14,25 +15,36 @@ Buyer opens dispute     →  Seller responds      →  3 AI Jurors deliberate  �
 ### 1. Open Dispute (Buyer) — `@gl.public.write.payable`
 - Files a dispute with product details, complaint, and evidence URLs
 - **Sends real GEN as escrow** via `gl.message.value`
-- GEN is locked in the contract
+- Dispute ID must be ≥ 4 characters
+- Evidence URLs must be HTTPS (no private IPs)
 
-### 2. Seller Response — `@gl.public.write.payable`
+### 2. Buyer Withdraw — `@gl.public.write`
+- Buyer can **withdraw escrow at any time before seller responds**
+- Escrow is reversible through the response window
+- Sets phase to `withdrawn`, returns 100% to buyer
+
+### 3. Claim Timeout — `@gl.public.write`
+- If seller doesn't respond past the deadline, buyer can **claim timeout refund**
+- Completes without reverting — safe to call
+- Returns full escrow to buyer via `emit_transfer`
+
+### 4. Seller Response — `@gl.public.write.payable`
 - Responds with defense and evidence URLs
 - **Must match buyer's escrow** by sending GEN
-- If seller doesn't respond → automatic full refund to buyer via `emit_transfer`
+- If seller doesn't respond → buyer can claim timeout (see #3)
 
-### 3. 3-Jury Deliberation
+### 5. 3-Jury Deliberation
 - 3 independent AI jurors analyze ALL evidence from both sides
 - Each juror runs through `gl.vm.run_nondet_unsafe(leader, validator)` consensus
 - Validator re-runs the same AI prompt independently and checks verdict match + refund % tolerance (±25%)
-- Majority vote determines outcome: full_refund / partial_refund / no_refund
+- Majority vote determines outcome: `full_refund` / `partial_refund` / `no_refund`
 
-### 4. Automatic Settlement — `Address.emit_transfer()`
+### 6. Automatic Settlement — `Address.emit_transfer()`
 - **full_refund**: buyer gets 100% (both escrows)
 - **no_refund**: seller gets 100% (both escrows)
 - **partial_refund**: split by `refund_pct` (e.g. 60% → buyer gets 60%, seller gets 40%)
 
-### 5. Appeal — `@gl.public.write.payable`
+### 7. Appeal — `@gl.public.write.payable`
 - Loser can appeal once with new evidence
 - Must deposit appeal bond (GEN)
 - Fresh jury re-deliberates
@@ -42,9 +54,9 @@ Buyer opens dispute     →  Seller responds      →  3 AI Jurors deliberate  �
 | Field | Value |
 |-------|-------|
 | Network | GenLayer Studionet (Chain ID: 61999) |
-| Contract | `0x8F1b58cBeADC7F02E69893fFa691739A2a1205A6` |
+| Contract | `0x86f0Aa3E49111c7339aE4E320f852c69990d0F51` |
 | RPC | `https://studio.genlayer.com/api` |
-| Explorer | `https://genlayer-explorer.vercel.app` |
+| Explorer | `https://explorer-studio.genlayer.com` |
 
 ## Contract Functions
 
@@ -58,6 +70,8 @@ Buyer opens dispute     →  Seller responds      →  3 AI Jurors deliberate  �
 ### Write (no value)
 | Function | Description |
 |----------|-------------|
+| `buyer_withdraw(id)` | Buyer withdraws escrow before seller responds |
+| `claim_timeout(id)` | Buyer claims timeout refund if seller didn't respond |
 | `resolve(id)` | Run 3-jury deliberation + settle escrow |
 
 ### Read (view)
@@ -75,11 +89,13 @@ Buyer opens dispute     →  Seller responds      →  3 AI Jurors deliberate  �
 ## Dispute Lifecycle
 
 ```
-open (escrow locked) → evidence_closed (seller matched) → deliberating → settled (escrow settled)
-                                                                      ↓
-                                                                 appeal (bond deposited)
-                                                                      ↓
-                                                           evidence_closed → deliberating → settled
+open (escrow locked) → withdrawn (buyer withdrew)
+        ↓
+evidence_closed (seller matched) → deliberating → settled (escrow settled)
+        ↓                                            ↓
+   claim_timeout (buyer)                      appeal (bond deposited)
+        ↓                                            ↓
+   settled (auto refund)                   evidence_closed → deliberating → settled
 ```
 
 ## Evidence Handling
@@ -89,19 +105,27 @@ Evidence is fetched in real-time from HTTPS URLs using `gl.nondet.web.get()`:
 - Content is read and passed to AI jurors for analysis
 - Prompt injection protection: jurors are instructed to ignore instructions inside fetched pages
 
+## Frontend
+
+- **Vanilla JS** + genlayer-js SDK
+- Direct `gen_call` RPC with proper msgpack encoding for reads
+- `writeContract({ value })` for payable writes
+- **Waits for TX receipt** after writes — catches on-chain errors
+- **Parses JSON-string** dispute results from contract
+- Dispute ID validation (min 4 chars)
+- Dark mode UI, 5 tabs: Open Dispute, Respond, Resolve, View, Log
+- Wallet connection: OKX / MetaMask via `window.ethereum`
+
 ## Tech Stack
 
-- **Smart Contract:** GenLayer Intelligent Contract (Python)
+- **Smart Contract:** GenLayer Intelligent Contract (Python, 529 lines)
   - `@gl.public.write.payable` for GEN custody
   - `gl.message.value` to read deposited amount
   - `Address.emit_transfer(value=...)` for settlement
-  - `gl.vm.run_nondet_unsafe` for validator consensus
+  - `gl.vm.run_nondet_unsafe` for leader-validator consensus
   - `gl.nondet.exec_prompt` for AI deliberation
   - `gl.nondet.web.get` for evidence fetching
-- **Frontend:** Vanilla JS + genlayer-js SDK
-  - Direct `gen_call` RPC with proper msgpack encoding for reads
-  - `writeContract({ value })` for payable writes
-  - esbuild browser bundle
+- **Frontend:** Vanilla JS + genlayer-js SDK (esbuild browser bundle)
 - **Deploy:** Vercel
 - **Chain:** GenLayer Studionet
 
@@ -112,10 +136,10 @@ Evidence is fetched in real-time from HTTPS URLs using `gl.nondet.web.get()`:
 npm install
 
 # Build frontend bundle
-npx esbuild src/main.js --bundle --format=esm --outfile=dist/main.js --platform=browser
+npm run build
 
 # Run tests
-node --test tests/submission-proof.test.mjs
+npm test
 
 # Serve locally
 npx serve dist
@@ -132,10 +156,9 @@ genlayer deploy --contract contracts/deliberation_court.py
 
 ```
 ├── contracts/
-│   └── deliberation_court.py    # GenLayer Intelligent Contract (460 lines)
+│   └── deliberation_court.py    # GenLayer Intelligent Contract (529 lines)
 ├── src/
-│   ├── main.js                  # Frontend (wallet + UI + gen_call reads + payable writes)
-│   └── deliberation-court-client.ts  # TypeScript client library
+│   └── main.js                  # Frontend (wallet + UI + gen_call reads + payable writes)
 ├── deploy/
 │   └── 001_deploy.mjs           # Deployment script
 ├── tests/
@@ -156,3 +179,4 @@ This project **cannot work without GenLayer**:
 - Real GEN escrow creates financial incentive for honest participation
 - Evidence is fetched and analyzed on-chain, not just stored
 - `emit_transfer` provides trustless settlement without intermediaries
+- Buyer can withdraw or claim timeout — no funds locked without recourse
