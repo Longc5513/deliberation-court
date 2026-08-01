@@ -191,7 +191,59 @@ class DeliberationCourt(gl.Contract):
         })
         self.dispute_ids.append(did)
 
-    # ── 2. SELLER RESPONDS — PAYABLE ──
+    # ── 2a. BUYER WITHDRAW (escrow reversible before seller responds) ──
+
+    @gl.public.write
+    def buyer_withdraw(self, dispute_id: str) -> None:
+        """Buyer can withdraw escrow before seller responds. Escrow is reversible through the response window."""
+        did = self._norm(dispute_id)
+        d = self._load(did)
+        self._assert_role(d, "buyer")
+        self._assert_phase(d, "open")
+
+        if d["escrow_buyer"] <= 0:
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} No escrow to withdraw")
+
+        buyer_addr = Address(d["buyer"])
+        buyer_addr.emit_transfer(value=u256(d["escrow_buyer"]))
+        d["escrow_buyer"] = 0
+        d["phase"] = "withdrawn"
+        d["settled"] = True
+        d["final_verdict"] = "buyer_withdrew"
+        d["refund_pct"] = 100
+        d["reasoning"] = "Buyer withdrew escrow before seller responded."
+        self._save(did, d)
+
+    # ── 2b. CLAIM TIMEOUT (buyer-callable, no revert) ──
+
+    @gl.public.write
+    def claim_timeout(self, dispute_id: str) -> None:
+        """Buyer claims timeout refund if seller didn't respond. Completes without reverting."""
+        did = self._norm(dispute_id)
+        d = self._load(did)
+        self._assert_role(d, "buyer")
+
+        if d["phase"] not in ("open", "evidence_closed"):
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Wrong phase: {d['phase']}")
+
+        if d["phase"] == "open" and gl.vm.block_number <= d["response_deadline"]:
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Response deadline not passed yet")
+
+        if d["escrow_buyer"] <= 0:
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} No escrow to claim")
+
+        buyer_addr = Address(d["buyer"])
+        buyer_addr.emit_transfer(value=u256(d["escrow_buyer"]))
+        d["escrow_buyer"] = 0
+        d["final_verdict"] = "full_refund"
+        d["refund_pct"] = 100
+        d["reasoning"] = "Seller did not respond. Buyer claimed timeout refund."
+        d["settled"] = True
+        d["phase"] = "settled"
+        self._save(did, d)
+        self._update_rep(d, "full_refund")
+
+    # ── 2c. SELLER RESPONDS — PAYABLE ──
 
     @gl.public.write.payable
     def seller_respond(

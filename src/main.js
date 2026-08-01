@@ -3,7 +3,7 @@ import { studionet } from "genlayer-js/chains";
 import { toHex, toRlp, fromHex, parseEther } from "viem";
 
 const { encode, decode, makeCalldataObject } = abi.calldata;
-const CONTRACT = "0x8F1b58cBeADC7F02E69893fFa691739A2a1205A6";
+const CONTRACT = "0x86f0Aa3E49111c7339aE4E320f852c69990d0F51";
 const CHAIN_ID_HEX = "0xf22f";
 const RPC_URL = "https://studio.genlayer.com/api";
 let client = null;
@@ -195,7 +195,8 @@ async function openDispute() {
 async function loadForRespond() {
   const id = document.getElementById("r-id").value.trim();
   if (!id) { toast("Enter dispute ID", false); return; }
-  const d = await read("get_dispute", [id.toLowerCase()]);
+  const raw = await read("get_dispute", [id.toLowerCase()]);
+  const d = typeof raw === "string" ? JSON.parse(raw) : raw;
   if (!d || typeof d !== "object") return;
   document.getElementById("r-product").textContent = d.product_name || "-";
   document.getElementById("r-complaint").textContent = d.complaint || "-";
@@ -253,7 +254,8 @@ function resolveFromRespond() {
 async function readDispute() {
   const id = document.getElementById("v-id").value.trim();
   if (!id) { toast("Enter dispute ID", false); return; }
-  const d = await read("get_dispute", [id.toLowerCase()]);
+  const raw = await read("get_dispute", [id.toLowerCase()]);
+  const d = typeof raw === "string" ? JSON.parse(raw) : raw;
   if (!d || typeof d !== "object") return;
   const vClass = d.final_verdict === "full_refund" ? "full" : d.final_verdict === "no_refund" ? "none" : "partial";
   const vText = d.final_verdict === "full_refund" ? `Full Refund (${d.refund_pct}%)` :
@@ -268,6 +270,25 @@ async function readDispute() {
     });
   }
   const canAppeal = d.phase === "settled" && (d.appeal_count || 0) < 1;
+  const canWithdraw = d.phase === "open" && d.escrow_buyer > 0;
+  const canClaimTimeout = d.phase === "open" && d.escrow_buyer > 0;
+
+  const withdrawHtml = canWithdraw ? `
+    <div style="margin-top:1rem;padding-top:1rem;border-top:1px solid #1f2937;">
+      <h4 style="color:#10b981;margin-bottom:0.5rem;">Withdraw Escrow</h4>
+      <p style="color:#9ca3af;font-size:0.85rem;margin-bottom:0.5rem;">You can withdraw your escrow before the seller responds.</p>
+      <button class="btn btn-sm" style="background:#10b981;color:#fff;" onclick="window._withdraw()">Withdraw Escrow</button>
+    </div>
+  ` : "";
+
+  const timeoutHtml = canClaimTimeout ? `
+    <div style="margin-top:1rem;padding-top:1rem;border-top:1px solid #1f2937;">
+      <h4 style="color:#f59e0b;margin-bottom:0.5rem;">Claim Timeout</h4>
+      <p style="color:#9ca3af;font-size:0.85rem;margin-bottom:0.5rem;">If the seller hasn't responded past the deadline, claim your refund.</p>
+      <button class="btn btn-sm" style="background:#f59e0b;color:#000;" onclick="window._claimTimeout()">Claim Timeout Refund</button>
+    </div>
+  ` : "";
+
   const appealHtml = canAppeal ? `
     <div style="margin-top:1rem;padding-top:1rem;border-top:1px solid #1f2937;">
       <h4 style="color:#f59e0b;margin-bottom:0.5rem;">Appeal (1 chance, must send GEN bond)</h4>
@@ -289,6 +310,8 @@ async function readDispute() {
     ${juryHtml}
     <p style="color:#6b7280;font-size:0.8rem;margin-top:0.5rem;">Product: ${d.product_name} | Amount: ${d.order_amount} GEN | Appeals: ${d.appeal_count || 0}</p>
     ${appealHtml}
+    ${withdrawHtml}
+    ${timeoutHtml}
   `;
 }
 
@@ -306,6 +329,26 @@ async function appeal() {
   if (tx) { await sleep(5000); await readDispute(); toast("Appeal submitted!"); }
 }
 window._appeal = appeal;
+
+// ── 6a. WITHDRAW ESCROW ──
+
+async function withdraw() {
+  const id = document.getElementById("v-id").value.trim();
+  if (!id) { toast("Enter dispute ID", false); return; }
+  const tx = await write("buyer_withdraw", [id.toLowerCase()]);
+  if (tx) { await sleep(5000); await readDispute(); toast("Escrow withdrawn!"); }
+}
+window._withdraw = withdraw;
+
+// ── 6b. CLAIM TIMEOUT ──
+
+async function claimTimeout() {
+  const id = document.getElementById("v-id").value.trim();
+  if (!id) { toast("Enter dispute ID", false); return; }
+  const tx = await write("claim_timeout", [id.toLowerCase()]);
+  if (tx) { await sleep(5000); await readDispute(); toast("Timeout refund claimed!"); }
+}
+window._claimTimeout = claimTimeout;
 
 // ── 7. VIEW ALL DISPUTES ──
 
