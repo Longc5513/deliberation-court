@@ -236,6 +236,11 @@ async function sellerRespond() {
 async function resolve() {
   const id = document.getElementById("v-id").value.trim();
   if (!id) { toast("Enter dispute ID", false); return; }
+  // Check if dispute exists first
+  const existing = await read("get_dispute", [id.toLowerCase()]);
+  if (!existing) { toast("Dispute not found. Open a dispute first.", false); return; }
+  const d = typeof existing === "string" ? JSON.parse(existing) : existing;
+  if (d.phase !== "evidence_closed") { toast(`Cannot resolve: phase is "${d.phase}", need "evidence_closed"`, false); return; }
   toast("Running 3-jury deliberation... (~2 min)");
   const tx = await write("resolve", [id.toLowerCase()]);
   if (tx) { await sleep(10000); await readDispute(); }
