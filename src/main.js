@@ -291,9 +291,10 @@ async function readDispute() {
       juryHtml += `<div class="jury"><span>Juror #${i+1}: </span><span class="jury-v ${jc}">${v}</span></div>`;
     });
   }
-  const canAppeal = d.phase === "settled" && (d.appeal_count || 0) < 1;
+  const canAppeal = d.phase === "resolved" && (d.appeal_count || 0) < 1;
   const canWithdraw = d.phase === "open" && d.escrow_buyer > 0;
   const canClaimTimeout = d.phase === "open" && d.escrow_buyer > 0;
+  const canFinalize = d.phase === "resolved" && (d.escrow_buyer > 0 || d.escrow_seller > 0);
 
   const withdrawHtml = canWithdraw ? `
     <div style="margin-top:1rem;padding-top:1rem;border-top:1px solid #1f2937;">
@@ -321,6 +322,15 @@ async function readDispute() {
       <button class="btn btn-sm" style="background:#374151;color:#fff;" onclick="window._appeal()">Appeal</button>
     </div>
   ` : "";
+
+  const finalizeHtml = canFinalize ? `
+    <div style="margin-top:1rem;padding-top:1rem;border-top:1px solid #1f2937;">
+      <h4 style="color:#10b981;margin-bottom:0.5rem;">Finalize Settlement</h4>
+      <p style="color:#9ca3af;font-size:0.85rem;margin-bottom:0.5rem;">Appeal window expired. Settle escrow to winner.</p>
+      <button class="btn btn-sm" style="background:#10b981;color:#fff;" onclick="window._finalize()">Finalize & Settle</button>
+    </div>
+  ` : "";
+
   document.getElementById("v-result").classList.remove("hidden");
   document.getElementById("v-card").innerHTML = `
     <div class="verdict verdict-${vClass}">
@@ -334,6 +344,7 @@ async function readDispute() {
     ${appealHtml}
     ${withdrawHtml}
     ${timeoutHtml}
+    ${finalizeHtml}
   `;
 }
 
@@ -371,6 +382,16 @@ async function claimTimeout() {
   if (tx) { await sleep(5000); await readDispute(); toast("Timeout refund claimed!"); }
 }
 window._claimTimeout = claimTimeout;
+
+// ── 6c. FINALIZE (settle after appeal window) ──
+
+async function finalize() {
+  const id = document.getElementById("v-id").value.trim();
+  if (!id) { toast("Enter dispute ID", false); return; }
+  const tx = await write("finalize", [id.toLowerCase()]);
+  if (tx) { await sleep(5000); await readDispute(); toast("Escrow settled!"); }
+}
+window._finalize = finalize;
 
 // ── 7. VIEW ALL DISPUTES ──
 
