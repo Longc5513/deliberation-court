@@ -140,6 +140,3 @@ deliberation-court/
 └── vercel.json
 ```
 
-## Author
-
-- **Longc5513** — [GitHub](https://github.com/Longc5513)
