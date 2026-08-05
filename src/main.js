@@ -3,7 +3,7 @@ import { studionet } from "genlayer-js/chains";
 import { toHex, toRlp, fromHex, parseEther } from "viem";
 
 const { encode, decode, makeCalldataObject } = abi.calldata;
-const CONTRACT = "0xC9319bFD740Bcc90BFD7Bc75A36f591EC3a1Ea1C";
+const CONTRACT = "0x7Cb72B9FB830d454Ff822D21663ED1a277Dfc7fF";
 const CHAIN_ID_HEX = "0xf22f";
 const RPC_URL = "https://studio.genlayer.com/api";
 let client = null;
