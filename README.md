@@ -2,7 +2,7 @@
 
 Real marketplace dispute resolution on GenLayer — 3 AI jurors, majority vote, GEN escrow custody with appeal window, automatic settlement.
 
-**Live:** https://deliberation-court-six.vercel.app/  
+**Live:** https://deliberation-court.vercel.app/  
 **Contract:** `0x7Cb72B9FB830d454Ff822D21663ED1a277Dfc7fF` (Studionet 61999)  
 **Explorer:** https://explorer-studio.genlayer.com/address/0x7Cb72B9FB830d454Ff822D21663ED1a277Dfc7fF  
 **Deploy TX:** https://explorer-studio.genlayer.com/tx/0xff0a78b0418cf48f2a14c3e71891c558101c4fcf9a300ae85e7d3a70e38e665a
