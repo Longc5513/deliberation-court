@@ -121,9 +121,12 @@ async function write(method, args, value = 0n) {
     // Wait for receipt to catch on-chain errors
     try {
       const receipt = await client.waitForTransactionReceipt({ hash: tx, retries: 60, interval: 2000 });
-      const status = receipt?.status || receipt?.execution_result;
-      if (status && status !== "success" && status !== "ACCEPTED") {
-        const err = receipt?.error || receipt?.revert_reason || "Transaction reverted on-chain";
+      const status = receipt?.status || receipt?.execution_result || receipt?.result_name;
+      const isSuccess = status === "success" || status === "ACCEPTED" || 
+                        status === "FINISHED_WITH_RETURN" || status === "MAJORITY_AGREE" ||
+                        receipt?.result === 6;
+      if (status && !isSuccess) {
+        const err = receipt?.error || receipt?.revert_reason || receipt?.result_name || "Transaction reverted on-chain";
         log("TX FAILED on-chain: " + err);
         toast("Failed: " + err, false);
         return null;
