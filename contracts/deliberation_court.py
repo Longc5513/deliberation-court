@@ -2,6 +2,7 @@
 from genlayer import *
 import json
 import re
+from datetime import datetime, timezone
 
 ERROR_EXPECTED = "[EXPECTED]"
 ERROR_EXTERNAL = "[EXTERNAL]"
@@ -9,9 +10,9 @@ ERROR_TRANSIENT = "[TRANSIENT]"
 ERROR_LLM = "[LLM_ERROR]"
 MAX_FETCH_CHARS = 6500
 JURY_SIZE = 3
-RESPONSE_WINDOW = 2880
-EVIDENCE_WINDOW = 4320
-APPEAL_WINDOW = 1440  # ~24 hours of blocks after resolution
+RESPONSE_WINDOW = 86400  # 24 hours in seconds
+EVIDENCE_WINDOW = 172800  # 48 hours in seconds
+APPEAL_WINDOW = 86400  # 24 hours in seconds
 
 
 class DeliberationCourt(gl.Contract):
@@ -185,7 +186,7 @@ class DeliberationCourt(gl.Contract):
             "complaint": str(complaint).strip(),
             "buyer_evidence_urls": evidence_urls,
             "seller_defense": "", "seller_evidence_urls": [],
-            "phase": "open", "response_deadline": gl.vm.block_number + RESPONSE_WINDOW,
+            "phase": "open", "response_deadline": int(datetime.now(timezone.utc).timestamp()) + RESPONSE_WINDOW,
             "evidence_deadline": 0, "escrow_buyer": int(escrow_amount), "escrow_seller": 0,
             "jury_verdicts": [], "majority_verdict": "", "final_verdict": "",
             "refund_pct": 0, "reasoning": "", "key_issues": "",
@@ -226,7 +227,7 @@ class DeliberationCourt(gl.Contract):
         self._assert_role(d, "buyer")
         self._assert_phase(d, "open")
 
-        if gl.vm.block_number <= d["response_deadline"]:
+        if int(datetime.now(timezone.utc).timestamp()) <= d["response_deadline"]:
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Response deadline not passed yet")
 
         if d["escrow_buyer"] <= 0:
@@ -256,7 +257,7 @@ class DeliberationCourt(gl.Contract):
         self._assert_role(d, "seller")
         self._assert_phase(d, "open")
 
-        if gl.vm.block_number > d["response_deadline"]:
+        if int(datetime.now(timezone.utc).timestamp()) > d["response_deadline"]:
             # Auto refund to buyer
             buyer_addr = Address(d["buyer"])
             buyer_addr.emit_transfer(value=u256(d["escrow_buyer"]))
@@ -291,7 +292,7 @@ class DeliberationCourt(gl.Contract):
         d["seller_evidence_urls"] = evidence_urls
         d["escrow_seller"] = int(escrow_sent)
         d["phase"] = "evidence_closed"
-        d["evidence_deadline"] = gl.vm.block_number + EVIDENCE_WINDOW
+        d["evidence_deadline"] = int(datetime.now(timezone.utc).timestamp()) + EVIDENCE_WINDOW
         self._save(did, d)
 
     # ── 3. RESOLVE (3-Jury Deliberation) ──
@@ -351,7 +352,7 @@ class DeliberationCourt(gl.Contract):
         d["key_issues"] = all_issues[:500]
         d["settled"] = False
         d["phase"] = "resolved"
-        d["appeal_deadline"] = gl.vm.block_number + APPEAL_WINDOW
+        d["appeal_deadline"] = int(datetime.now(timezone.utc).timestamp()) + APPEAL_WINDOW
 
         self._save(did, d)
         self._update_rep(d, majority)
@@ -434,7 +435,7 @@ Return JSON:
         self._assert_phase(d, "resolved")
         if d["appeal_count"] >= 1:
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Appeal already used")
-        if gl.vm.block_number > d.get("appeal_deadline", 0):
+        if int(datetime.now(timezone.utc).timestamp()) > d.get("appeal_deadline", 0):
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Appeal window expired — call finalize()")
 
         if gl.message.value == u256(0):
@@ -460,7 +461,7 @@ Return JSON:
         d["jury_verdicts"] = []
         d["appeal_deadline"] = 0
         d["phase"] = "evidence_closed"
-        d["evidence_deadline"] = gl.vm.block_number + EVIDENCE_WINDOW
+        d["evidence_deadline"] = int(datetime.now(timezone.utc).timestamp()) + EVIDENCE_WINDOW
         self._save(did, d)
 
     # ── 5. FINALIZE (settle escrow after appeal window) ──
@@ -472,7 +473,7 @@ Return JSON:
         d = self._load(did)
         self._assert_phase(d, "resolved")
 
-        if gl.vm.block_number <= d.get("appeal_deadline", 0):
+        if int(datetime.now(timezone.utc).timestamp()) <= d.get("appeal_deadline", 0):
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Appeal window still open")
 
         # ── SETTLE ESCROW ──
