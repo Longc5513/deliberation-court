@@ -3,13 +3,13 @@
 Real marketplace dispute resolution on GenLayer — 3 AI jurors, majority vote, GEN escrow custody, automatic settlement.
 
 **Live:** https://deliberation-court.vercel.app/  
-**Contract:** `0x429f18Fe2EE83C33BDa81b2b2F8446440c161679` (Studionet 61999)
+**Contract:** `0xC9319bFD740Bcc90BFD7Bc75A36f591EC3a1Ea1C` (Studionet 61999)
 
 ## How It Works
 
 ```
-Buyer opens dispute     →  Seller responds      →  3 AI Jurors deliberate  →  Majority verdict  →  Auto settlement
-+ deposits GEN escrow        + matches escrow         (independent analysis)      (refund %)          (emit_transfer)
+Buyer opens dispute → Seller responds → 3 AI Jurors deliberate → Majority verdict → Appeal window → Finalize settlement
++ deposits GEN escrow      + matches escrow       (independent analysis)    (refund %)        (hold)         (emit_transfer)
 ```
 
 ### 1. Open Dispute (Buyer) — `@gl.public.write.payable`
@@ -54,7 +54,7 @@ Buyer opens dispute     →  Seller responds      →  3 AI Jurors deliberate  �
 | Field | Value |
 |-------|-------|
 | Network | GenLayer Studionet (Chain ID: 61999) |
-| Contract | `0x429f18Fe2EE83C33BDa81b2b2F8446440c161679` |
+| Contract | `0xC9319bFD740Bcc90BFD7Bc75A36f591EC3a1Ea1C` |
 | RPC | `https://studio.genlayer.com/api` |
 | Explorer | `https://explorer-studio.genlayer.com` |
 

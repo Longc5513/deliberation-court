@@ -11,6 +11,7 @@ MAX_FETCH_CHARS = 6500
 JURY_SIZE = 3
 RESPONSE_WINDOW = 2880
 EVIDENCE_WINDOW = 4320
+APPEAL_WINDOW = 1440  # ~24 hours of blocks after resolution
 
 
 class DeliberationCourt(gl.Contract):
@@ -219,15 +220,13 @@ class DeliberationCourt(gl.Contract):
 
     @gl.public.write
     def claim_timeout(self, dispute_id: str) -> None:
-        """Buyer claims timeout refund if seller didn't respond. Completes without reverting."""
+        """Buyer claims timeout refund if seller didn't respond. Only callable when phase is 'open' and deadline passed."""
         did = self._norm(dispute_id)
         d = self._load(did)
         self._assert_role(d, "buyer")
+        self._assert_phase(d, "open")
 
-        if d["phase"] not in ("open", "evidence_closed"):
-            raise gl.vm.UserError(f"{ERROR_EXPECTED} Wrong phase: {d['phase']}")
-
-        if d["phase"] == "open" and gl.vm.block_number <= d["response_deadline"]:
+        if gl.vm.block_number <= d["response_deadline"]:
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Response deadline not passed yet")
 
         if d["escrow_buyer"] <= 0:
@@ -350,34 +349,9 @@ class DeliberationCourt(gl.Contract):
         d["refund_pct"] = avg_refund
         d["reasoning"] = all_reasoning[:800]
         d["key_issues"] = all_issues[:500]
-        d["settled"] = True
-        d["phase"] = "settled"
-
-        # ── SETTLE ESCROW ──
-        total_escrow = d["escrow_buyer"] + d["escrow_seller"]
-        buyer_addr = Address(d["buyer"])
-        seller_addr = Address(d["seller"])
-
-        if majority == "full_refund":
-            # Buyer gets everything back
-            buyer_addr.emit_transfer(value=u256(total_escrow))
-            d["escrow_buyer"] = 0
-            d["escrow_seller"] = 0
-        elif majority == "no_refund":
-            # Seller gets everything
-            seller_addr.emit_transfer(value=u256(total_escrow))
-            d["escrow_buyer"] = 0
-            d["escrow_seller"] = 0
-        else:
-            # Partial: split by refund_pct
-            buyer_share = total_escrow * avg_refund // 100
-            seller_share = total_escrow - buyer_share
-            if buyer_share > 0:
-                buyer_addr.emit_transfer(value=u256(buyer_share))
-            if seller_share > 0:
-                seller_addr.emit_transfer(value=u256(seller_share))
-            d["escrow_buyer"] = 0
-            d["escrow_seller"] = 0
+        d["settled"] = False
+        d["phase"] = "resolved"
+        d["appeal_deadline"] = gl.vm.block_number + APPEAL_WINDOW
 
         self._save(did, d)
         self._update_rep(d, majority)
@@ -457,9 +431,11 @@ Return JSON:
         did = self._norm(dispute_id)
         d = self._load(did)
         self._assert_role(d, "party")
-        self._assert_phase(d, "settled")
+        self._assert_phase(d, "resolved")
         if d["appeal_count"] >= 1:
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Appeal already used")
+        if gl.vm.block_number > d.get("appeal_deadline", 0):
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Appeal window expired — call finalize()")
 
         if gl.message.value == u256(0):
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Must send GEN as appeal bond")
@@ -482,7 +458,47 @@ Return JSON:
         d["final_verdict"] = ""
         d["majority_verdict"] = ""
         d["jury_verdicts"] = []
+        d["appeal_deadline"] = 0
         d["phase"] = "evidence_closed"
+        d["evidence_deadline"] = gl.vm.block_number + EVIDENCE_WINDOW
+        self._save(did, d)
+
+    # ── 5. FINALIZE (settle escrow after appeal window) ──
+
+    @gl.public.write
+    def finalize(self, dispute_id: str) -> None:
+        """Settle escrow after appeal window expires. Anyone can call."""
+        did = self._norm(dispute_id)
+        d = self._load(did)
+        self._assert_phase(d, "resolved")
+
+        if gl.vm.block_number <= d.get("appeal_deadline", 0):
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Appeal window still open")
+
+        # ── SETTLE ESCROW ──
+        total_escrow = d["escrow_buyer"] + d["escrow_seller"]
+        buyer_addr = Address(d["buyer"])
+        seller_addr = Address(d["seller"])
+
+        majority = d["final_verdict"]
+
+        if majority == "full_refund":
+            buyer_addr.emit_transfer(value=u256(total_escrow))
+        elif majority == "no_refund":
+            seller_addr.emit_transfer(value=u256(total_escrow))
+        else:
+            # Partial: split by refund_pct
+            buyer_share = total_escrow * d["refund_pct"] // 100
+            seller_share = total_escrow - buyer_share
+            if buyer_share > 0:
+                buyer_addr.emit_transfer(value=u256(buyer_share))
+            if seller_share > 0:
+                seller_addr.emit_transfer(value=u256(seller_share))
+
+        d["escrow_buyer"] = 0
+        d["escrow_seller"] = 0
+        d["settled"] = True
+        d["phase"] = "settled"
         self._save(did, d)
 
     # ── VIEW ──
